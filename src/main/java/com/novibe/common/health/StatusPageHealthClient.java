@@ -16,6 +16,8 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -24,6 +26,8 @@ public class StatusPageHealthClient {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(5);
 
     private static final String STATUS_PAGE_RESOURCE = "status_page_resource";
+
+    private static final Pattern IPV4_PATTERN = Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b");
 
     private final HttpClient httpClient;
 
@@ -72,7 +76,10 @@ public class StatusPageHealthClient {
                 continue;
             }
             JsonObject attributes = attributesElement.getAsJsonObject();
-            String ip = stringValue(attributes, "public_name");
+            String ip = extractIp(firstNonNull(
+                    stringValue(attributes, "public_name"),
+                    stringValue(attributes, "name"),
+                    stringValue(attributes, "display_name")));
             if (ip == null || ip.isBlank()) {
                 continue;
             }
@@ -83,6 +90,23 @@ public class StatusPageHealthClient {
                     order++));
         }
         return statuses;
+    }
+
+    private static String extractIp(String value) {
+        if (value == null) {
+            return null;
+        }
+        Matcher matcher = IPV4_PATTERN.matcher(value);
+        return matcher.find() ? matcher.group() : null;
+    }
+
+    private static String firstNonNull(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return null;
     }
 
     private static double numberValue(JsonObject object, String member) {
