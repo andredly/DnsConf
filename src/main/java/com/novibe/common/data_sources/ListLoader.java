@@ -85,7 +85,7 @@ public abstract class ListLoader<T> extends HttpRequestSender {
         }
     }
 
-    private String fetchList(String url) {
+    protected String fetchList(String url) {
         Log.io("Loading %s list from url: %s".formatted(listType(), url));
         return sendRequest(GET, url, null).body();
     }

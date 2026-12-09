@@ -16,6 +16,8 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
@@ -25,9 +27,17 @@ public class StatusPageHealthClient {
 
     private static final String STATUS_PAGE_RESOURCE = "status_page_resource";
 
+    private static final Pattern IPV4_PATTERN = Pattern.compile("\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b");
+
     private final HttpClient httpClient;
 
     public Map<String, HealthStatus> fetchStatuses(String url) throws IOException, InterruptedException {
+        Map<String, HealthStatus> statuses = new LinkedHashMap<>();
+        fetchServerStatuses(url).forEach((ip, server) -> statuses.put(ip, server.status()));
+        return statuses;
+    }
+
+    public Map<String, ServerStatus> fetchServerStatuses(String url) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(REQUEST_TIMEOUT)
                 .GET()
@@ -40,8 +50,8 @@ public class StatusPageHealthClient {
         return parseStatuses(response.body());
     }
 
-    private Map<String, HealthStatus> parseStatuses(String body) {
-        Map<String, HealthStatus> statuses = new LinkedHashMap<>();
+    private Map<String, ServerStatus> parseStatuses(String body) {
+        Map<String, ServerStatus> statuses = new LinkedHashMap<>();
         JsonElement root = JsonParser.parseString(body);
         if (!root.isJsonObject()) {
             return statuses;
@@ -52,6 +62,7 @@ public class StatusPageHealthClient {
             return statuses;
         }
 
+        int order = 0;
         for (JsonElement element : included) {
             if (!element.isJsonObject()) {
                 continue;
@@ -65,13 +76,49 @@ public class StatusPageHealthClient {
                 continue;
             }
             JsonObject attributes = attributesElement.getAsJsonObject();
-            String ip = stringValue(attributes, "public_name");
+            String ip = extractIp(firstNonNull(
+                    stringValue(attributes, "public_name"),
+                    stringValue(attributes, "name"),
+                    stringValue(attributes, "display_name")));
             if (ip == null || ip.isBlank()) {
                 continue;
             }
-            statuses.put(ip.strip(), mapStatus(stringValue(attributes, "status")));
+            statuses.put(ip.strip(), new ServerStatus(
+                    ip.strip(),
+                    mapStatus(stringValue(attributes, "status")),
+                    numberValue(attributes, "availability"),
+                    order++));
         }
         return statuses;
+    }
+
+    private static String extractIp(String value) {
+        if (value == null) {
+            return null;
+        }
+        Matcher matcher = IPV4_PATTERN.matcher(value);
+        return matcher.find() ? matcher.group() : null;
+    }
+
+    private static String firstNonNull(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private static double numberValue(JsonObject object, String member) {
+        JsonElement value = object.get(member);
+        if (value == null || value.isJsonNull()) {
+            return 0;
+        }
+        try {
+            return Double.parseDouble(value.getAsString().replace("%", "").strip());
+        } catch (RuntimeException exception) {
+            return 0;
+        }
     }
 
     private static HealthStatus mapStatus(String status) {

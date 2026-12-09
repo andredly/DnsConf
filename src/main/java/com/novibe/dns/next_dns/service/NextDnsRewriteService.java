@@ -123,6 +123,33 @@ public class NextDnsRewriteService {
         return List.copyOf(newRewriteRequests.values());
     }
 
+    public List<CreateRewriteDto> cleanupForSynchronization(
+            Map<String, CreateRewriteDto> targetRewrites,
+            List<RewriteDto> existingRewrites) {
+        List<String> outdatedIds = new ArrayList<>();
+        Map<String, RewriteDto> retained = new LinkedHashMap<>();
+
+        for (RewriteDto existingRewrite : existingRewrites) {
+            CreateRewriteDto target = targetRewrites.get(existingRewrite.name());
+            boolean matches = nonNull(target) && target.content().equals(existingRewrite.content());
+            boolean duplicate = retained.containsKey(existingRewrite.name());
+            if (!matches || duplicate || excludeRedirectCheckService.shouldExclude(existingRewrite.name())) {
+                outdatedIds.add(existingRewrite.id());
+            } else {
+                retained.put(existingRewrite.name(), existingRewrite);
+            }
+        }
+
+        if (!outdatedIds.isEmpty()) {
+            Log.io("Removing %s outdated rewrites from NextDNS".formatted(outdatedIds.size()));
+            nextDnsRewriteClient.deleteRewritesByIds(outdatedIds);
+        }
+
+        targetRewrites.keySet().removeIf(excludeRedirectCheckService::shouldExclude);
+        targetRewrites.keySet().removeAll(retained.keySet());
+        return List.copyOf(targetRewrites.values());
+    }
+
     public List<RewriteDto> getExistingRewrites() {
         Log.io("Fetching existing rewrites from NextDNS");
         return nextDnsRewriteClient.fetchRewrites();
