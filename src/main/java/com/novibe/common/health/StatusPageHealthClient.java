@@ -28,6 +28,12 @@ public class StatusPageHealthClient {
     private final HttpClient httpClient;
 
     public Map<String, HealthStatus> fetchStatuses(String url) throws IOException, InterruptedException {
+        Map<String, HealthStatus> statuses = new LinkedHashMap<>();
+        fetchServerStatuses(url).forEach((ip, server) -> statuses.put(ip, server.status()));
+        return statuses;
+    }
+
+    public Map<String, ServerStatus> fetchServerStatuses(String url) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(REQUEST_TIMEOUT)
                 .GET()
@@ -40,8 +46,8 @@ public class StatusPageHealthClient {
         return parseStatuses(response.body());
     }
 
-    private Map<String, HealthStatus> parseStatuses(String body) {
-        Map<String, HealthStatus> statuses = new LinkedHashMap<>();
+    private Map<String, ServerStatus> parseStatuses(String body) {
+        Map<String, ServerStatus> statuses = new LinkedHashMap<>();
         JsonElement root = JsonParser.parseString(body);
         if (!root.isJsonObject()) {
             return statuses;
@@ -52,6 +58,7 @@ public class StatusPageHealthClient {
             return statuses;
         }
 
+        int order = 0;
         for (JsonElement element : included) {
             if (!element.isJsonObject()) {
                 continue;
@@ -69,9 +76,25 @@ public class StatusPageHealthClient {
             if (ip == null || ip.isBlank()) {
                 continue;
             }
-            statuses.put(ip.strip(), mapStatus(stringValue(attributes, "status")));
+            statuses.put(ip.strip(), new ServerStatus(
+                    ip.strip(),
+                    mapStatus(stringValue(attributes, "status")),
+                    numberValue(attributes, "availability"),
+                    order++));
         }
         return statuses;
+    }
+
+    private static double numberValue(JsonObject object, String member) {
+        JsonElement value = object.get(member);
+        if (value == null || value.isJsonNull()) {
+            return 0;
+        }
+        try {
+            return Double.parseDouble(value.getAsString().replace("%", "").strip());
+        } catch (RuntimeException exception) {
+            return 0;
+        }
     }
 
     private static HealthStatus mapStatus(String status) {

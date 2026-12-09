@@ -2,26 +2,25 @@ package com.novibe.dns.next_dns;
 
 import com.novibe.common.DnsTaskRunner;
 import com.novibe.common.base_structures.BypassRoute;
-import com.novibe.common.health.HealthStatus;
-import com.novibe.common.health.ServerHealthService;
+import com.novibe.common.health.ServerStatus;
+import com.novibe.common.health.StatusPageHealthClient;
 import com.novibe.common.util.DonorDnsUtils;
 import com.novibe.common.util.EnvParser;
 import com.novibe.common.util.Log;
 import com.novibe.dns.next_dns.http.dto.request.CreateRewriteDto;
 import com.novibe.dns.next_dns.http.dto.response.rewrite.RewriteDto;
+import com.novibe.dns.next_dns.service.GeoHideServerSelector;
 import com.novibe.dns.next_dns.service.NextDnsDenyService;
 import com.novibe.dns.next_dns.service.NextDnsRewriteService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
 
 import static com.novibe.common.config.EnvironmentVariables.BLOCK;
 import static com.novibe.common.config.EnvironmentVariables.REDIRECT;
+import static com.novibe.common.config.EnvironmentVariables.HEALTH_CHECK_URL;
 import static java.util.Objects.nonNull;
 
 @Service
@@ -30,7 +29,8 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
 
     private final NextDnsRewriteService nextDnsRewriteService;
     private final NextDnsDenyService nextDnsDenyService;
-    private final ServerHealthService serverHealthService;
+    private final StatusPageHealthClient statusPageHealthClient;
+    private final GeoHideServerSelector geoHideServerSelector;
 
     @Override
     public void greetingMessage() {
@@ -73,19 +73,27 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
             Log.step("Fetch existing rewrites");
             List<RewriteDto> existingRewrites = nextDnsRewriteService.getExistingRewrites();
 
-            Log.step("Check health of redirect IPs");
-            Set<String> ipsToCheck = new LinkedHashSet<>();
-            overrides.forEach(route -> ipsToCheck.add(route.ip()));
-            existingRewrites.stream()
-                    .map(RewriteDto::content)
-                    .filter(Objects::nonNull)
-                    .forEach(ipsToCheck::add);
-            Map<String, HealthStatus> healthStatuses = serverHealthService.check(ipsToCheck);
+            Log.step("Select operational GeoHide server from status page");
+            if (HEALTH_CHECK_URL == null || HEALTH_CHECK_URL.isBlank()) {
+                throw com.novibe.common.exception.UserInputException.noStackTrace(
+                        "HEALTH_CHECK_URL is required for NextDNS redirect synchronization");
+            }
+            Map<String, ServerStatus> servers;
+            try {
+                servers = statusPageHealthClient.fetchServerStatuses(HEALTH_CHECK_URL);
+            } catch (Exception exception) {
+                throw com.novibe.common.exception.UserInputException.noStackTrace(
+                        "Failed to load GeoHide status page: " + exception.getMessage());
+            }
+            ServerStatus selectedServer = geoHideServerSelector.select(servers.values(), overrides);
+            Log.common("Selected GeoHide server %s (availability %.2f%%)"
+                    .formatted(selectedServer.ip(), selectedServer.availability()));
+            overrides.removeIf(route -> !selectedServer.ip().equals(route.ip()));
 
             Log.step("Prepare rewrites");
             Map<String, CreateRewriteDto> requests = nextDnsRewriteService.buildNewRewrites(
-                    overrides, existingRewrites, healthStatuses, serverHealthService.isEnabled());
-            List<CreateRewriteDto> createRewriteDtos = nextDnsRewriteService.cleanupOutdatedAndExcluded(
+                    overrides, List.of(), Map.of(), false);
+            List<CreateRewriteDto> createRewriteDtos = nextDnsRewriteService.cleanupForSynchronization(
                     requests, existingRewrites);
 
             Log.step("Save rewrites");
