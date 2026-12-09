@@ -9,7 +9,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.StructuredTaskScope;
@@ -54,8 +56,15 @@ public class GeoHideHostsOverrideListsLoader extends HostsOverrideListsLoader {
             scope.join();
 
             Set<BypassRoute> routes = new LinkedHashSet<>();
+            Map<String, Integer> groupCounts = new LinkedHashMap<>();
             for (StructuredTaskScope.Subtask<String> request : requests) {
-                addAllowedRoutes(routes, request.get());
+                addAllowedRoutes(routes, groupCounts, request.get());
+            }
+            groupCounts.forEach((group, count) -> {
+                Log.common("GeoHide tag #%s: %s records".formatted(group, count));
+            });
+            if (groupCounts.isEmpty()) {
+                Log.common("GeoHide tags: no matching records");
             }
             return new ArrayList<>(routes);
         } catch (InterruptedException exception) {
@@ -64,7 +73,7 @@ public class GeoHideHostsOverrideListsLoader extends HostsOverrideListsLoader {
         }
     }
 
-    private void addAllowedRoutes(Set<BypassRoute> routes, String source) {
+    private void addAllowedRoutes(Set<BypassRoute> routes, Map<String, Integer> groupCounts, String source) {
         String currentGroup = null;
         for (String rawLine : DataParser.splitByEol(source).toList()) {
             String line = rawLine.strip();
@@ -80,10 +89,11 @@ public class GeoHideHostsOverrideListsLoader extends HostsOverrideListsLoader {
             }
             HostsLine hostsLine = DataParser.parseHostsLine(line.toLowerCase(Locale.ROOT));
             if (hostsLine != null && filterRelatedLines().test(hostsLine)) {
-                routes.add(toObject(hostsLine));
+                if (routes.add(toObject(hostsLine))) {
+                    groupCounts.merge(currentGroup, 1, Integer::sum);
+                }
             }
         }
-        Log.common("Selected GeoHide groups: " + ALLOWED_GROUPS.size());
     }
 
     private static boolean isAllowedGroup(String group) {
