@@ -6,6 +6,7 @@ import com.novibe.common.data_sources.HostsOverrideListsLoader;
 import com.novibe.common.util.DataParser;
 import com.novibe.common.util.Log;
 import org.springframework.stereotype.Service;
+import org.springframework.context.annotation.Primary;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -18,6 +19,7 @@ import java.util.concurrent.StructuredTaskScope;
 import java.util.function.Predicate;
 
 @Service
+@Primary
 public class GeoHideHostsOverrideListsLoader extends HostsOverrideListsLoader {
 
     private static final Set<String> ALLOWED_GROUPS = Set.of(
