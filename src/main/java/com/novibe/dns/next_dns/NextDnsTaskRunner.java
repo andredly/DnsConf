@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.util.List;
 import java.util.Map;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 
 import static com.novibe.common.config.EnvironmentVariables.BLOCK;
 import static com.novibe.common.config.EnvironmentVariables.REDIRECT;
@@ -28,10 +29,13 @@ import static java.util.Objects.nonNull;
 @RequiredArgsConstructor
 public class NextDnsTaskRunner extends DnsTaskRunner {
 
+    private static final int MAX_REWRITES = 500;
+
     private final NextDnsRewriteService nextDnsRewriteService;
     private final NextDnsDenyService nextDnsDenyService;
     private final StatusPageHealthClient statusPageHealthClient;
     private final GeoHideServerSelector geoHideServerSelector;
+    private final GeoHideHostsOverrideListsLoader geoHideHostsOverrideListsLoader;
 
     @Override
     public void greetingMessage() {
@@ -64,7 +68,7 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
         if (!rewriteSources.isEmpty()) {
 
             Log.step("Obtain rewrite lists from %s sources".formatted(rewriteSources.size()));
-            List<BypassRoute> overrides = overrideListsLoader.fetchWebsites(rewriteSources);
+            List<BypassRoute> overrides = geoHideHostsOverrideListsLoader.fetchWebsites(rewriteSources);
 
             if (nonNull(dnsProfile.donorDns())) {
                 Log.step("Replace IP of domains via IPs from " + dnsProfile.donorDns());
@@ -95,7 +99,7 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
                     throw exception;
                 }
                 Log.step("Obtain regional GeoHide rewrite list");
-                overrides.addAll(overrideListsLoader.fetchWebsites(regionalSources));
+                overrides.addAll(geoHideHostsOverrideListsLoader.fetchWebsites(regionalSources));
                 selectedServer = geoHideServerSelector.select(servers.values(), overrides);
             }
             ServerStatus chosenServer = selectedServer;
@@ -106,6 +110,15 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
             Log.step("Prepare rewrites");
             Map<String, CreateRewriteDto> requests = nextDnsRewriteService.buildNewRewrites(
                     overrides, List.of(), Map.of(), false);
+            if (requests.size() > MAX_REWRITES) {
+                Log.fail("Rewrite list contains %s records; keeping the first %s"
+                        .formatted(requests.size(), MAX_REWRITES));
+                Map<String, CreateRewriteDto> limitedRequests = new LinkedHashMap<>();
+                requests.entrySet().stream()
+                        .limit(MAX_REWRITES)
+                        .forEach(entry -> limitedRequests.put(entry.getKey(), entry.getValue()));
+                requests = limitedRequests;
+            }
             List<CreateRewriteDto> createRewriteDtos = nextDnsRewriteService.cleanupForSynchronization(
                     requests, existingRewrites);
 
