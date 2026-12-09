@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
 
 import static com.novibe.common.config.EnvironmentVariables.BLOCK;
 import static com.novibe.common.config.EnvironmentVariables.REDIRECT;
@@ -85,10 +86,22 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
                 throw com.novibe.common.exception.UserInputException.noStackTrace(
                         "Failed to load GeoHide status page: " + exception.getMessage());
             }
-            ServerStatus selectedServer = geoHideServerSelector.select(servers.values(), overrides);
+            ServerStatus selectedServer;
+            try {
+                selectedServer = geoHideServerSelector.select(servers.values(), overrides);
+            } catch (com.novibe.common.exception.UserInputException exception) {
+                List<String> regionalSources = regionalSources(rewriteSources);
+                if (regionalSources.isEmpty()) {
+                    throw exception;
+                }
+                Log.step("Obtain regional GeoHide rewrite list");
+                overrides.addAll(overrideListsLoader.fetchWebsites(regionalSources));
+                selectedServer = geoHideServerSelector.select(servers.values(), overrides);
+            }
+            ServerStatus chosenServer = selectedServer;
             Log.common("Selected GeoHide server %s (availability %.2f%%)"
-                    .formatted(selectedServer.ip(), selectedServer.availability()));
-            overrides.removeIf(route -> !selectedServer.ip().equals(route.ip()));
+                    .formatted(chosenServer.ip(), chosenServer.availability()));
+            overrides.removeIf(route -> !chosenServer.ip().equals(route.ip()));
 
             Log.step("Prepare rewrites");
             Map<String, CreateRewriteDto> requests = nextDnsRewriteService.buildNewRewrites(
@@ -107,6 +120,19 @@ public class NextDnsTaskRunner extends DnsTaskRunner {
             nextDnsDenyService.removeAll();
             nextDnsRewriteService.removeAll();
         }
+    }
+
+    private static List<String> regionalSources(List<String> sources) {
+        List<String> regionalSources = new ArrayList<>();
+        for (String source : sources) {
+            String marker = "/hosts/hosts";
+            if (!source.contains(marker)) {
+                continue;
+            }
+            regionalSources.add(source.replace(marker, "/hosts/eu/hosts"));
+            regionalSources.add(source.replace(marker, "/hosts/us/hosts"));
+        }
+        return regionalSources;
     }
 
     @Override
